@@ -120,10 +120,6 @@
         <div class="ep"><span class="ep-dot end"></span><span class="ep-text" id="epEndText">未设置终点</span><button class="mini" id="epEndBtn">选择</button></div>
         <div id="viaList"></div>
         <div class="ep via-add"><span class="ep-dot via"></span><span class="ep-text muted small">途经点（可选）：让路线必须经过某条路或某个地方</span><button class="mini" id="viaAddBtn">添加</button></div>
-        <div class="toolbar" id="modeChips">
-          <button class="chip on" data-mode="walking">🚶 步行</button><button class="chip" data-mode="running">🏃 跑步</button>
-          <button class="chip" data-mode="bicycling">🚲 骑行</button><button class="chip" data-mode="driving">🚗 驾车</button>
-        </div>
         <button class="chip primary full" id="routePlanBtn">规划路线（沿真实道路）</button>
         <div class="muted small" id="planSummary">起点默认为当前模拟位置，选一个终点后即可规划。</div>
         <div class="list compact hidden" id="routeAlts"></div>
@@ -144,7 +140,11 @@
     </div>
 
     <div class="card">
-      <div class="row"><span>速度</span><span class="muted" id="routeSpeedText">5 km/h</span></div>
+      <div class="toolbar mode-toolbar" id="modeChips">
+        <button class="chip on" data-mode="walking">🚶 步行</button><button class="chip" data-mode="running">🏃 跑步</button>
+        <button class="chip" data-mode="bicycling">🚲 骑行</button><button class="chip" data-mode="driving">🚗 驾车</button>
+      </div>
+      <div class="row"><span>速度</span><span class="speed-input-wrap"><input type="number" id="routeSpeedInput" min="0.5" max="300" step="0.5" value="5"><span class="muted">km/h</span></span></div>
       <input type="range" id="routeSpeed" min="1" max="120" step="1" value="5">
       <div class="toolbar" id="speedChips"></div>
       <div class="row"><span>速度随机波动</span><span class="muted" id="routeVarText">±20%</span></div>

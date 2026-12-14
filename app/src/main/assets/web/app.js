@@ -573,17 +573,35 @@ function setRouteTab(t) {
   drawEndpoints();
   updateRouteSummary();
 }
+function currentRouteSpeed() {
+  const M = MODES[S.routeMode] || MODES.walking;
+  const inp = $('#routeSpeedInput');
+  const raw = parseFloat(inp ? inp.value : $('#routeSpeed').value);
+  if (!isFinite(raw) || raw < 0.5) return M.def;
+  return Math.round(Math.min(300, raw) * 10) / 10;
+}
+function setRouteSpeed(v, syncInput = true) {
+  const M = MODES[S.routeMode] || MODES.walking;
+  const spd = isFinite(v) && v >= 0.5 ? Math.round(Math.min(300, v) * 10) / 10 : M.def;
+  const sl = $('#routeSpeed');
+  sl.min = Math.min(M.min, Math.floor(spd));
+  sl.max = Math.max(M.max, Math.ceil(spd));
+  sl.step = Number.isInteger(spd) ? 1 : 0.5;
+  sl.value = spd;
+  const inp = $('#routeSpeedInput');
+  if (inp && syncInput) inp.value = spd;
+  updateRouteSummary();
+}
 function applyMode(m, keepSpeed) {
   const M = MODES[m] || MODES.walking; S.routeMode = m;
   $$('#modeChips .chip').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
-  const sl = $('#routeSpeed'); sl.min = M.min; sl.max = M.max;
-  if (!keepSpeed || +sl.value < M.min || +sl.value > M.max) sl.value = M.def;
-  $('#routeSpeedText').textContent = sl.value + ' km/h';
   const sc = $('#speedChips'); sc.innerHTML = '';
-  M.chips.forEach(v => { const b = el('button', 'chip', v + ' km/h'); b.onclick = () => { sl.value = v; $('#routeSpeedText').textContent = v + ' km/h'; updateRouteSummary(); }; sc.appendChild(b); });
-  if (M.stride) $('#stride').value = M.stride;
+  M.chips.forEach(v => { const b = el('button', 'chip', v + ' km/h'); b.onclick = () => setRouteSpeed(v); sc.appendChild(b); });
+  const prev = parseFloat(($('#routeSpeedInput') || $('#routeSpeed')).value);
+  const nextSpeed = keepSpeed && isFinite(prev) && prev >= 0.5 ? prev : M.def;
+  if (M.stride && !keepSpeed) $('#stride').value = M.stride;
   if (S.plan.planned && S.plan.planned.mode !== m) { clearPlan(true); $('#planSummary').textContent = '交通方式已变，请重新规划。'; }
-  updateRouteSummary();
+  setRouteSpeed(nextSpeed);
 }
 function renderEndpoints() {
   const st = S.plan.start, en = S.plan.end;
@@ -755,7 +773,7 @@ function routeDistance() { let d = 0; for (let i = 1; i < S.routePts.length; i++
 function currentStride() { const M = MODES[S.routeMode]; if (!M.stride) return 0; const v = parseFloat($('#stride').value); return isNaN(v) || v <= 0 ? M.stride : v; }
 function updateRouteSummary() {
   const d = routeDistance();
-  const spd = parseFloat($('#routeSpeed').value) || 5;
+  const spd = currentRouteSpeed();
   const sec = d / (spd / 3.6);
   $('#routeVarText').textContent = '±' + $('#routeVar').value + '%';
   const stride = currentStride();
@@ -765,7 +783,7 @@ function updateRouteSummary() {
 function fmtDur(sec) { if (!isFinite(sec)) return '--'; if (sec < 60) return Math.round(sec) + ' 秒'; if (sec < 3600) return Math.round(sec / 60) + ' 分钟'; return (sec / 3600).toFixed(1) + ' 小时'; }
 function startRouteSim() {
   if (S.routePts.length < 2) { toast(S.routeTab === 'plan' ? '请先规划路线' : '至少需要 2 个路径点'); return; }
-  const spd = (parseFloat($('#routeSpeed').value) || 5) / 3.6;
+  const spd = currentRouteSpeed() / 3.6;
   saveConfig({ step_fake: $('#stepFake').checked, stride: parseFloat($('#stride').value) || 0.7 });
   N.startRoute(JSON.stringify({ points: S.routePts, speed: spd, loop: S.routeLoop, mode: S.routeMode,
     var: (parseFloat($('#routeVar').value) || 0) / 100, pause: $('#routePause').checked, stride: currentStride() }));
@@ -791,14 +809,14 @@ function renderSavedRoutes() {
   if (!S.routes.length) { box.appendChild(el('div', 'empty-state', '暂无保存的路线')); return; }
   S.routes.forEach((r, i) => {
     const it = el('div', 'item');
-    const tag = r.planned ? (MODES[r.mode] || MODES.walking).name + ' · ' : '';
+    const tag = (MODES[r.mode] || MODES.walking).name + ' · ';
     it.innerHTML = '<span class="ii">' + (r.planned ? '⇢' : '⤳') + '</span><span class="it"><div class="in">' + esc(r.name) + '</div><div class="ia">' + tag + r.points.length + ' 个点 · ' + r.speed + ' km/h' + (r.loop && r.loop !== 'none' && r.loop !== false ? ' · ' + (r.loop === 'pingpong' ? '往返' : '循环') : '') + '</div></span><button class="more">⋯</button>';
     it.querySelector('.it').onclick = () => {
       S.routePts = r.points.slice(); S.routeLoop = typeof r.loop === 'boolean' ? (r.loop ? 'loop' : 'none') : (r.loop || 'none');
       S.plan.routes = []; S.plan.sel = 0; S.plan.vias = (r.vias || []).slice(); renderRouteAlts();
       if (r.planned) { S.plan.start = r.start || null; S.plan.end = r.end || null; S.plan.planned = { distance: routeDistance(), duration: 0, mode: r.mode }; S.routeTab = 'plan'; }
       else { S.plan.planned = null; S.routeTab = 'manual'; }
-      setRouteTab(S.routeTab); applyMode(r.mode || 'walking', true); $('#routeSpeed').value = r.speed; $('#routeSpeedText').textContent = r.speed + ' km/h';
+      setRouteTab(S.routeTab); applyMode(r.mode || 'walking', true); setRouteSpeed(r.speed);
       $$('#loopSeg button').forEach(b => b.classList.toggle('on', b.dataset.loop === S.routeLoop));
       drawRoute(); renderEndpoints(); renderRoutePoints(); updateRouteSummary(); fitRoute(); toast('已载入路线');
       if (r.planned) $('#planSummary').textContent = '已载入保存的' + MODES[r.mode || 'walking'].name + '路线 · ' + fmtDist(routeDistance());
@@ -811,7 +829,7 @@ function saveRoute() {
   if (S.routePts.length < 2) { toast('至少需要 2 个路径点'); return; }
   const def = S.plan.planned && S.plan.end ? ((S.plan.start ? S.plan.start.name : (S.name || '当前位置')) + ' → ' + S.plan.end.name) : '路线 ' + (S.routes.length + 1);
   modalInput('保存路线', def, (name) => {
-    S.routes.unshift({ name: name || '未命名路线', points: S.routePts.slice(), speed: parseFloat($('#routeSpeed').value) || 5, loop: S.routeLoop,
+    S.routes.unshift({ name: name || '未命名路线', points: S.routePts.slice(), speed: currentRouteSpeed(), loop: S.routeLoop,
       mode: S.routeMode, planned: !!S.plan.planned, start: S.plan.start, end: S.plan.end, vias: (S.plan.vias || []).slice() });
     setJSON('routes', S.routes); renderSavedRoutes(); toast('已保存');
   });
@@ -1043,7 +1061,9 @@ function bind() {
   $('#routeGo').onclick = startRouteSim;
   $('#routeStop').onclick = () => { N.stopRoute(); S.routeRunning = false; toast('已停止路线'); setTimeout(refreshStatus, 300); };
   $('#routeSave').onclick = saveRoute;
-  $('#routeSpeed').oninput = () => { $('#routeSpeedText').textContent = $('#routeSpeed').value + ' km/h'; updateRouteSummary(); };
+  $('#routeSpeed').oninput = () => { const v = parseFloat($('#routeSpeed').value); if ($('#routeSpeedInput')) $('#routeSpeedInput').value = v; updateRouteSummary(); };
+  $('#routeSpeedInput').oninput = () => { const v = parseFloat($('#routeSpeedInput').value); if (isFinite(v) && v >= 0.5) setRouteSpeed(v, false); };
+  $('#routeSpeedInput').onchange = () => setRouteSpeed(parseFloat($('#routeSpeedInput').value));
   $('#routeVar').oninput = updateRouteSummary;
   $$('#routeTabs button').forEach(b => b.onclick = () => { setRouteTab(b.dataset.tab); renderEndpoints(); renderRoutePoints(); });
   $$('#modeChips .chip').forEach(b => b.onclick = () => { applyMode(b.dataset.mode, false); vib(8); });
