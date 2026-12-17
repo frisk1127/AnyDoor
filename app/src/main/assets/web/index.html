@@ -9,6 +9,7 @@
 </head>
 <body>
 <div id="map"></div>
+<canvas id="routeDrawCanvas" class="draw-canvas hidden"></canvas>
 
 <!-- top bar -->
 <div class="topbar">
@@ -76,6 +77,26 @@
   <button class="go" id="btnGo"><span class="go-ico"></span><span id="goText">开始模拟</span></button>
 </div>
 
+<!-- map route editor bar -->
+<div class="route-editor hidden" id="routeEditor">
+  <div class="re-head">
+    <div class="re-tip" id="reTip">点击地图连续添加路径点</div>
+    <div class="re-stat" id="reStat">0 个点 · 0 m</div>
+  </div>
+  <div class="re-row">
+    <div class="seg re-seg" id="reModeSeg">
+      <button class="on" data-ed="tap">点选</button>
+      <button data-ed="draw">手绘</button>
+    </div>
+    <div class="re-actions">
+      <button class="mini" id="reUndo">撤销</button>
+      <button class="mini" id="reCloseLoop">闭合</button>
+      <button class="mini" id="reClear">清空</button>
+      <button class="mini primary" id="reDone">完成</button>
+    </div>
+  </div>
+</div>
+
 <!-- drawer -->
 <div class="scrim hidden" id="scrim"></div>
 <nav class="drawer" id="drawer">
@@ -132,7 +153,8 @@
         <div class="card-title">路径点 <span class="muted" id="routeCount">0 个</span></div>
         <div class="list compact" id="routePoints"></div>
         <div class="toolbar">
-          <button class="chip primary" id="routeEdit">在地图上添加路径点</button>
+          <button class="chip primary" id="routeEdit">地图点选</button>
+          <button class="chip primary" id="routeDraw">手绘路线</button>
           <button class="chip" id="routeAddCur">添加当前目标</button>
           <button class="chip" id="routeClear">清空</button>
         </div>

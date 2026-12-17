@@ -77,12 +77,16 @@ const S = {
   crs: 'wgs84',        // input CRS for pasted coords / display
   searchSrc: 'auto',
   page: null,
-  routePts: [],        // [{lat,lng,s?}] WGS-84 – manual waypoints or the planned polyline
+  manualPts: [],       // [{lat,lng}] WGS-84 – manual waypoints (persisted)
   routeRunning: false,
   routeTab: 'plan',    // plan | manual
   routeMode: 'walking',
+  routeSpeed: 5,
+  routeVar: 20,
+  routePause: true,
   routeLoop: 'none',   // none | pingpong | loop
-  plan: { start: null, end: null, vias: [], planned: null, routes: [], sel: 0 },   // start/end/vias[]: {lat,lng,name}; planned: {distance,duration,mode}; routes: Amap alternatives, sel = chosen index
+  routeName: '',       // active saved route name
+  plan: { start: null, end: null, vias: [], planned: null, pts: [], routes: [], sel: 0 },   // start/end/vias[]: {lat,lng,name}; planned: {distance,duration,mode}; pts: chosen polyline; routes: Amap alternatives, sel = chosen index
   favs: [], hist: [], routes: [],
   dpadStep: 5,
   night: false,
@@ -107,6 +111,8 @@ function initMap() {
   map.on('click', (e) => {
     const w = fromMap(e.latlng.lat, e.latlng.lng);
     if (mapPick) { const f = mapPick; mapPick = null; vib(); f(w[0], w[1]); return; }
+    if (routeEditorMode === 'tap') { addManualPoint(w[0], w[1]); return; }
+    if (routeEditorMode === 'draw') return;
     pickTarget(w[0], w[1], { reverse: true, fly: false }); vib();
   });
   map.on('movestart', () => $('#results').classList.remove('open'));
@@ -174,7 +180,6 @@ function pickTarget(lat, lng, opts = {}) {
       updateSheet();
     });
   }
-  if (S.page === 'route' && routeAddMode) addRoutePoint(lat, lng);
 }
 const firstLine = (s) => (s || '').split(/[,，]/)[0].trim() || '未知地点';
 
@@ -299,6 +304,30 @@ async function loadLists() {
   S.hist = await getJSON('history', []);
   S.routes = await getJSON('routes', []);
 }
+async function loadRoutePrefs() {
+  const p = await getJSON('route_prefs', null);
+  if (!p || typeof p !== 'object') return;
+  if (p.tab === 'plan' || p.tab === 'manual') S.routeTab = p.tab;
+  if (MODES[p.mode]) S.routeMode = p.mode;
+  if (typeof p.speed === 'number' && isFinite(p.speed) && p.speed >= 0.5) S.routeSpeed = Math.round(Math.min(300, p.speed) * 10) / 10;
+  if (typeof p.var === 'number' && isFinite(p.var)) S.routeVar = Math.max(0, Math.min(60, p.var));
+  if (typeof p.pause === 'boolean') S.routePause = p.pause;
+  if (p.loop === 'none' || p.loop === 'pingpong' || p.loop === 'loop') S.routeLoop = p.loop;
+  if (typeof p.name === 'string') S.routeName = p.name;
+  if (Array.isArray(p.manualPts)) S.manualPts = p.manualPts.filter(pt => pt && typeof pt.lat === 'number' && typeof pt.lng === 'number');
+}
+function saveRoutePrefs() {
+  setJSON('route_prefs', {
+    tab: S.routeTab,
+    mode: S.routeMode,
+    speed: S.routeSpeed,
+    var: S.routeVar,
+    pause: S.routePause,
+    loop: S.routeLoop,
+    name: S.routeName,
+    manualPts: S.manualPts,
+  });
+}
 function addHistory(x) {
   S.hist = S.hist.filter(h => !near(h, x));
   S.hist.unshift(Object.assign({ t: Date.now() }, x));
@@ -375,7 +404,8 @@ function initSheetDrag() {
 }
 
 /* ==== d-pad ==== */
-let routeAddMode = false;
+let routeEditorMode = null; // null | 'tap' | 'draw'
+let manualUndoStack = [];   // counts of points added per action (tap = 1, draw = N)
 function nudge(bearing) {
   if (!S.target) { toast('请先选择位置'); return; }
   const d = S.dpadStep;
@@ -389,6 +419,7 @@ function nudge(bearing) {
 /* ==== drawer & pages ==== */
 function openDrawer(o) { $('#drawer').classList.toggle('open', o); $('#scrim').classList.toggle('hidden', !o); requestAnimationFrame(() => $('#scrim').classList.toggle('show', o)); }
 function openPage(id) {
+  if (routeEditorMode) exitRouteEditor(false);
   S.page = id;
   const p = $('#page-' + id); if (!p) return;
   p.classList.add('open');
@@ -406,7 +437,6 @@ function closePage() {
   if (!open.length) return false;
   const top = open[open.length - 1];
   top.classList.remove('open');
-  if (top.id === 'page-route') exitRouteAddMode();
   S.page = null;
   return true;
 }
@@ -414,6 +444,7 @@ window.handleBack = () => {
   if ($('#modalScrim').classList.contains('hidden') === false) { closeModal(); return true; }
   if ($('#drawer').classList.contains('open')) { openDrawer(false); return true; }
   if ($('#results').classList.contains('open')) { $('#results').classList.remove('open'); return true; }
+  if (routeEditorMode) { exitRouteEditor(true); return true; }
   return closePage();
 };
 
@@ -547,42 +578,50 @@ const MODES = {
   bicycling: { name: '骑行', def: 18, min: 8,  max: 35,  stride: 0,   chips: [12, 18, 25] },
   driving:   { name: '驾车', def: 45, min: 15, max: 120, stride: 0,   chips: [30, 45, 60, 80, 100] },
 };
+function activeRoutePts() {
+  return S.routeTab === 'plan' ? (S.plan.pts || []) : S.manualPts;
+}
 async function renderRoutePage() {
   cfg = await getConfig();
-  setRouteTab(S.routeTab);
-  applyMode(S.routeMode, true);
+  setRouteTab(S.routeTab, false);
+  applyMode(S.routeMode, true, false);
+  setRouteSpeed(S.routeSpeed, true, false);
+  $('#routeVar').value = S.routeVar;
+  $('#routePause').checked = !!S.routePause;
   $('#stepFake').checked = !!cfg.step_fake;
   $('#stride').value = cfg.stride || 0.7;
   $$('#loopSeg button').forEach(b => b.classList.toggle('on', b.dataset.loop === S.routeLoop));
   renderEndpoints(); renderRoutePoints(); renderSavedRoutes(); updateRouteSummary();
+  drawRoute();
   refreshStatus();
 }
 /** Forget the planned polyline and its alternatives (endpoints / vias / mode changed). */
 function clearPlan(keepPoints) {
   S.plan.planned = null; S.plan.routes = []; S.plan.sel = 0;
-  if (!keepPoints) S.routePts = [];
+  if (!keepPoints) S.plan.pts = [];
   renderRouteAlts();
 }
-function setRouteTab(t) {
-  S.routeTab = t;
-  $$('#routeTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
-  $('#routePlan').classList.toggle('hidden', t !== 'plan');
-  $('#routeManual').classList.toggle('hidden', t !== 'manual');
-  if (t === 'manual' && S.plan.planned) { clearPlan(false); drawRoute(); }
-  if (t === 'plan' && !S.plan.planned && S.routePts.length) { S.routePts = []; drawRoute(); }
+function setRouteTab(t, persist = true) {
+  S.routeTab = t === 'manual' ? 'manual' : 'plan';
+  $$('#routeTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.routeTab));
+  $('#routePlan').classList.toggle('hidden', S.routeTab !== 'plan');
+  $('#routeManual').classList.toggle('hidden', S.routeTab !== 'manual');
   drawEndpoints();
+  drawRoute();
   updateRouteSummary();
+  if (persist) saveRoutePrefs();
 }
 function currentRouteSpeed() {
   const M = MODES[S.routeMode] || MODES.walking;
   const inp = $('#routeSpeedInput');
   const raw = parseFloat(inp ? inp.value : $('#routeSpeed').value);
-  if (!isFinite(raw) || raw < 0.5) return M.def;
+  if (!isFinite(raw) || raw < 0.5) return S.routeSpeed || M.def;
   return Math.round(Math.min(300, raw) * 10) / 10;
 }
-function setRouteSpeed(v, syncInput = true) {
+function setRouteSpeed(v, syncInput = true, persist = true) {
   const M = MODES[S.routeMode] || MODES.walking;
   const spd = isFinite(v) && v >= 0.5 ? Math.round(Math.min(300, v) * 10) / 10 : M.def;
+  S.routeSpeed = spd;
   const sl = $('#routeSpeed');
   sl.min = Math.min(M.min, Math.floor(spd));
   sl.max = Math.max(M.max, Math.ceil(spd));
@@ -591,17 +630,17 @@ function setRouteSpeed(v, syncInput = true) {
   const inp = $('#routeSpeedInput');
   if (inp && syncInput) inp.value = spd;
   updateRouteSummary();
+  if (persist) saveRoutePrefs();
 }
-function applyMode(m, keepSpeed) {
-  const M = MODES[m] || MODES.walking; S.routeMode = m;
-  $$('#modeChips .chip').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+function applyMode(m, keepSpeed, persist = true) {
+  const M = MODES[m] || MODES.walking; S.routeMode = MODES[m] ? m : 'walking';
+  $$('#modeChips .chip').forEach(b => b.classList.toggle('on', b.dataset.mode === S.routeMode));
   const sc = $('#speedChips'); sc.innerHTML = '';
   M.chips.forEach(v => { const b = el('button', 'chip', v + ' km/h'); b.onclick = () => setRouteSpeed(v); sc.appendChild(b); });
-  const prev = parseFloat(($('#routeSpeedInput') || $('#routeSpeed')).value);
-  const nextSpeed = keepSpeed && isFinite(prev) && prev >= 0.5 ? prev : M.def;
+  const nextSpeed = keepSpeed && isFinite(S.routeSpeed) && S.routeSpeed >= 0.5 ? S.routeSpeed : M.def;
   if (M.stride && !keepSpeed) $('#stride').value = M.stride;
-  if (S.plan.planned && S.plan.planned.mode !== m) { clearPlan(true); $('#planSummary').textContent = '交通方式已变，请重新规划。'; }
-  setRouteSpeed(nextSpeed);
+  if (S.plan.planned && S.plan.planned.mode !== S.routeMode) { clearPlan(true); $('#planSummary').textContent = '交通方式已变，请重新规划。'; }
+  setRouteSpeed(nextSpeed, true, persist);
 }
 function renderEndpoints() {
   const st = S.plan.start, en = S.plan.end;
@@ -698,7 +737,7 @@ function selectRoute(i) {
   i = Math.max(0, Math.min(i, routes.length - 1));
   const r = routes[i];
   S.plan.sel = i;
-  S.routePts = r.points; S.plan.planned = { distance: r.distance, duration: r.duration, mode: S.routeMode };
+  S.plan.pts = r.points; S.plan.planned = { distance: r.distance, duration: r.duration, mode: S.routeMode };
   drawRoute(); renderRouteAlts(); updateRouteSummary();
   const crossings = r.points.filter(p => p.s).length;
   $('#planSummary').textContent = MODES[S.routeMode].name + '路线' + (routes.length > 1 ? '（' + (r.label || '路线 ' + (i + 1)) + '）' : '') + ' · 全程 ' + fmtDist(r.distance) + ' · ' + r.points.length + ' 个路径点 · ' + crossings + ' 处路口 · 高德预计 ' + fmtDur(r.duration);
@@ -721,27 +760,198 @@ function renderRouteAlts() {
     box.appendChild(it);
   });
 }
-function fitRoute() { if (S.routePts.length > 1) map.fitBounds(L.latLngBounds(S.routePts.map(p => toMap(p.lat, p.lng))), { padding: [40, 40], maxZoom: 17 }); }
+function fitRoute() { const pts = activeRoutePts(); if (pts.length > 1) map.fitBounds(L.latLngBounds(pts.map(p => toMap(p.lat, p.lng))), { padding: [40, 40], maxZoom: 17 }); }
 let epMarkers = [];
 function drawEndpoints() {
   epMarkers.forEach(m => map.removeLayer(m)); epMarkers = [];
-  if (S.routeTab !== 'plan') return;
+  if (S.routeTab !== 'plan' || routeEditorMode) return;
   const st = S.plan.start, en = S.plan.end;
   const mk = (pt, cls, txt) => { const m = L.marker(toMap(pt.lat, pt.lng), { icon: L.divIcon({ className: '', html: '<div class="wp ' + cls + '">' + txt + '</div>', iconSize: [22, 22], iconAnchor: [11, 11] }), interactive: false }).addTo(map); epMarkers.push(m); };
   if (st) mk(st, 'start', '起');
   (S.plan.vias || []).forEach((v, i) => mk(v, 'via', String(i + 1)));
   if (en) mk(en, 'end', '终');
 }
-function enterRouteAddMode() { routeAddMode = true; $('#routeEdit').classList.add('on'); $('#routeEdit').textContent = '点击地图添加（完成）'; closePage(); toast('点击地图添加路径点，完成后回到本页'); collapseSheet(true); }
-function exitRouteAddMode() { routeAddMode = false; const b = $('#routeEdit'); if (b) { b.classList.remove('on'); b.textContent = '在地图上添加路径点'; } clearRouteMarkers(); }
-function addRoutePoint(lat, lng) { S.routePts.push({ lat, lng }); drawRoute(); toast('已添加第 ' + S.routePts.length + ' 个点'); vib(); }
+function enterRouteEditor(mode = 'tap') {
+  S.routeTab = 'manual';
+  saveRoutePrefs();
+  closePage();
+  $('#sheet').classList.add('hidden');
+  $('#dpad').classList.add('hidden');
+  $('#pill').classList.add('hidden');
+  $('#routeEditor').classList.remove('hidden');
+  setRouteEditorMode(mode);
+  if (S.manualPts.length > 1) fitRoute();
+  else if (S.manualPts.length === 1) map.flyTo(toMap(S.manualPts[0].lat, S.manualPts[0].lng), Math.max(map.getZoom(), 16), { duration: .3 });
+}
+function exitRouteEditor(reopenRoutePage = true) {
+  routeEditorMode = null;
+  const canvas = $('#routeDrawCanvas');
+  if (canvas) { canvas.classList.add('hidden'); clearDrawCanvas(); }
+  setMapInteractive(true);
+  $('#routeEditor').classList.add('hidden');
+  $('#sheet').classList.remove('hidden');
+  $('#pill').classList.remove('hidden');
+  drawRoute();
+  if (reopenRoutePage) openPage('route');
+}
+function setMapInteractive(on) {
+  if (!map) return;
+  const method = on ? 'enable' : 'disable';
+  ['dragging', 'touchZoom', 'doubleClickZoom', 'scrollWheelZoom', 'boxZoom'].forEach(k => map[k] && map[k][method]());
+}
+function setRouteEditorMode(mode) {
+  routeEditorMode = mode === 'draw' ? 'draw' : 'tap';
+  $$('#reModeSeg button').forEach(b => b.classList.toggle('on', b.dataset.ed === routeEditorMode));
+  const draw = routeEditorMode === 'draw';
+  const canvas = $('#routeDrawCanvas');
+  canvas.classList.toggle('hidden', !draw);
+  if (draw) resizeDrawCanvas();
+  else clearDrawCanvas();
+  setMapInteractive(!draw);
+  $('#reTip').textContent = draw ? '手指在地图上画线，松手自动解析成路径点' : '点击地图连续加点，拖动圆点可微调位置';
+  drawEndpoints();
+  drawRoute();
+  updateRouteEditorUi();
+}
+function updateRouteEditorUi() {
+  const n = S.manualPts.length;
+  $('#reStat').textContent = n + ' 个点 · ' + fmtDist(ptsDistance(S.manualPts));
+}
+function addManualPoint(lat, lng) {
+  S.manualPts.push({ lat, lng });
+  manualUndoStack.push(1);
+  drawRoute();
+  updateRouteEditorUi();
+  saveRoutePrefs();
+  vib(8);
+}
+function undoManualPoints() {
+  if (!S.manualPts.length) return;
+  const count = manualUndoStack.length ? Math.min(manualUndoStack.pop(), S.manualPts.length) : 1;
+  S.manualPts.splice(S.manualPts.length - count, count);
+  drawRoute();
+  updateRouteEditorUi();
+  saveRoutePrefs();
+  vib(8);
+}
+function closeManualLoop() {
+  if (S.manualPts.length < 3) { toast('至少需要 3 个点才能闭合'); return; }
+  const first = S.manualPts[0], last = S.manualPts[S.manualPts.length - 1];
+  if (haversine(first, last) < 3) { toast('路线已首尾闭合'); return; }
+  S.manualPts.push({ lat: first.lat, lng: first.lng });
+  manualUndoStack.push(1);
+  drawRoute();
+  updateRouteEditorUi();
+  saveRoutePrefs();
+  toast('已首尾闭合');
+  vib(10);
+}
+/* ---- freehand draw canvas + Douglas-Peucker simplification ---- */
+let drawStroke = [], drawingActive = false, drawPointerId = null;
+function resizeDrawCanvas() {
+  const c = $('#routeDrawCanvas'); if (!c) return;
+  const r = $('#map').getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  c.width = Math.max(1, Math.round(r.width * dpr));
+  c.height = Math.max(1, Math.round(r.height * dpr));
+  const ctx = c.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+function clearDrawCanvas() {
+  const c = $('#routeDrawCanvas'); if (!c) return;
+  const ctx = c.getContext('2d');
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, c.width, c.height); ctx.restore();
+}
+function simplifyScreenPts(pts, eps) {
+  if (pts.length <= 2) return pts.slice();
+  let maxDist = 0, idx = 0;
+  const a = pts[0], b = pts[pts.length - 1];
+  const dx = b.x - a.x, dy = b.y - a.y, lenSq = dx * dx + dy * dy;
+  for (let i = 1; i < pts.length - 1; i++) {
+    let d;
+    if (lenSq === 0) d = Math.hypot(pts[i].x - a.x, pts[i].y - a.y);
+    else {
+      const t = Math.max(0, Math.min(1, ((pts[i].x - a.x) * dx + (pts[i].y - a.y) * dy) / lenSq));
+      d = Math.hypot(pts[i].x - (a.x + t * dx), pts[i].y - (a.y + t * dy));
+    }
+    if (d > maxDist) { maxDist = d; idx = i; }
+  }
+  if (maxDist > eps) {
+    const left = simplifyScreenPts(pts.slice(0, idx + 1), eps);
+    const right = simplifyScreenPts(pts.slice(idx), eps);
+    return left.slice(0, -1).concat(right);
+  }
+  return [a, b];
+}
+function initRouteDrawCanvas() {
+  const c = $('#routeDrawCanvas'); if (!c) return;
+  const ptOf = (e) => {
+    const r = c.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const renderStroke = () => {
+    clearDrawCanvas();
+    if (drawStroke.length < 2) return;
+    const ctx = c.getContext('2d');
+    ctx.strokeStyle = '#FF4D8D';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(drawStroke[0].x, drawStroke[0].y);
+    for (let i = 1; i < drawStroke.length; i++) ctx.lineTo(drawStroke[i].x, drawStroke[i].y);
+    ctx.stroke();
+  };
+  const finishStroke = () => {
+    if (!drawingActive) return;
+    drawingActive = false; drawPointerId = null;
+    clearDrawCanvas();
+    if (!drawStroke.length) return;
+    const simplified = drawStroke.length === 1 ? drawStroke : simplifyScreenPts(drawStroke, 10);
+    let added = 0;
+    simplified.forEach(sp => {
+      const ll = map.containerPointToLatLng([sp.x, sp.y]);
+      const w = fromMap(ll.lat, ll.lng);
+      const pt = { lat: w[0], lng: w[1] };
+      const prev = S.manualPts[S.manualPts.length - 1];
+      if (!prev || haversine(prev, pt) >= 2) { S.manualPts.push(pt); added++; }
+    });
+    drawStroke = [];
+    if (added > 0) {
+      manualUndoStack.push(added);
+      drawRoute();
+      updateRouteEditorUi();
+      saveRoutePrefs();
+      toast('已解析 ' + added + ' 个路径点');
+      vib(12);
+    }
+  };
+  c.addEventListener('pointerdown', (e) => {
+    if (routeEditorMode !== 'draw' || drawingActive) return;
+    e.preventDefault();
+    drawingActive = true; drawPointerId = e.pointerId;
+    c.setPointerCapture && c.setPointerCapture(e.pointerId);
+    drawStroke = [ptOf(e)];
+    renderStroke();
+  });
+  c.addEventListener('pointermove', (e) => {
+    if (!drawingActive || e.pointerId !== drawPointerId) return;
+    e.preventDefault();
+    const p = ptOf(e), last = drawStroke[drawStroke.length - 1];
+    if (Math.hypot(p.x - last.x, p.y - last.y) >= 4) { drawStroke.push(p); renderStroke(); }
+  });
+  c.addEventListener('pointerup', (e) => { if (e.pointerId === drawPointerId) finishStroke(); });
+  c.addEventListener('pointercancel', (e) => { if (e.pointerId === drawPointerId) { drawingActive = false; drawPointerId = null; drawStroke = []; clearDrawCanvas(); } });
+  window.addEventListener('resize', () => { if (routeEditorMode === 'draw') resizeDrawCanvas(); });
+}
 let altLines = [];   // grey polylines of the alternatives that are not selected (tap to select)
 function drawRoute() {
   clearRouteMarkers();
   if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
   altLines.forEach(l => map.removeLayer(l)); altLines = [];
-  if (!S.routePts.length) return;
-  const planned = !!S.plan.planned;
+  const rawPts = activeRoutePts();
+  if (!rawPts.length) return;
+  const planned = S.routeTab === 'plan' && !!S.plan.planned;
   if (planned && S.plan.routes && S.plan.routes.length > 1) {
     S.plan.routes.forEach((r, i) => {
       if (i === S.plan.sel) return;
@@ -750,42 +960,65 @@ function drawRoute() {
       altLines.push(l);
     });
   }
-  const pts = S.routePts.map(p => toMap(p.lat, p.lng));
+  const pts = rawPts.map(p => toMap(p.lat, p.lng));
   routeLine = L.polyline(pts, { color: '#3B82F6', weight: planned ? 5 : 4, opacity: .85, dashArray: planned ? null : '2 8' }).addTo(map);
-  if (!planned) pts.forEach((p, i) => { const m = L.marker(p, { icon: L.divIcon({ className: '', html: '<div class="wp">' + (i + 1) + '</div>', iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(map); routeMarkers.push(m); });
+  if (!planned) {
+    const editable = routeEditorMode === 'tap';
+    pts.forEach((p, i) => {
+      const m = L.marker(p, {
+        icon: L.divIcon({ className: '', html: '<div class="wp">' + (i + 1) + '</div>', iconSize: [22, 22], iconAnchor: [11, 11] }),
+        draggable: editable,
+        interactive: editable,
+      }).addTo(map);
+      if (editable) {
+        m.on('dragend', () => {
+          const ll = m.getLatLng(), w = fromMap(ll.lat, ll.lng);
+          S.manualPts[i] = { lat: w[0], lng: w[1] };
+          if (routeLine) routeLine.setLatLngs(S.manualPts.map(x => toMap(x.lat, x.lng)));
+          updateRouteEditorUi();
+          saveRoutePrefs();
+        });
+      }
+      routeMarkers.push(m);
+    });
+  }
 }
 function clearRouteMarkers() { routeMarkers.forEach(m => map.removeLayer(m)); routeMarkers = []; }
 function renderRoutePoints() {
   const box = $('#routePoints'); box.innerHTML = '';
-  const pts = S.plan.planned ? [] : S.routePts;
+  const pts = S.manualPts;
   $('#routeCount').textContent = pts.length + ' 个';
-  if (!pts.length) { box.appendChild(el('div', 'empty-state', '还没有路径点')); return; }
+  if (!pts.length) { box.appendChild(el('div', 'empty-state', '还没有路径点，点下方「地图点选」或「手绘路线」添加')); return; }
   pts.forEach((p, i) => {
     const it = el('div', 'item');
     it.innerHTML = '<span class="ii">' + (i + 1) + '</span><span class="it"><div class="in">路径点 ' + (i + 1) + '</div><div class="ia">' + fmt(p.lat, 5) + ', ' + fmt(p.lng, 5) + '</div></span><button class="more">✕</button>';
-    it.querySelector('.more').onclick = () => { S.routePts.splice(i, 1); drawRoute(); renderRoutePoints(); updateRouteSummary(); };
+    it.querySelector('.more').onclick = () => { S.manualPts.splice(i, 1); manualUndoStack = []; drawRoute(); renderRoutePoints(); updateRouteSummary(); saveRoutePrefs(); };
     box.appendChild(it);
   });
 }
 function haversine(a, b) { const R = 6371008.8, p1 = a.lat * Math.PI / 180, p2 = b.lat * Math.PI / 180, dp = (b.lat - a.lat) * Math.PI / 180, dl = (b.lng - a.lng) * Math.PI / 180; const h = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2; return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h)); }
 const fmtDist = (m) => m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m';
-function routeDistance() { let d = 0; for (let i = 1; i < S.routePts.length; i++) d += haversine(S.routePts[i - 1], S.routePts[i]); return d; }
+function ptsDistance(pts) { let d = 0; for (let i = 1; i < pts.length; i++) d += haversine(pts[i - 1], pts[i]); return d; }
+function routeDistance() { return ptsDistance(activeRoutePts()); }
 function currentStride() { const M = MODES[S.routeMode]; if (!M.stride) return 0; const v = parseFloat($('#stride').value); return isNaN(v) || v <= 0 ? M.stride : v; }
 function updateRouteSummary() {
-  const d = routeDistance();
+  const pts = activeRoutePts();
+  const d = ptsDistance(pts);
   const spd = currentRouteSpeed();
   const sec = d / (spd / 3.6);
   $('#routeVarText').textContent = '±' + $('#routeVar').value + '%';
   const stride = currentStride();
-  $('#routeSummary').textContent = S.routePts.length < 2 ? (S.routeTab === 'plan' ? '先规划一条路线' : '添加至少 2 个路径点') : ('全程 ' + fmtDist(d) + '，约 ' + fmtDur(sec) + '（' + spd + ' km/h' + (S.routeLoop === 'pingpong' ? '，往返' : S.routeLoop === 'loop' ? '，循环' : '') + '）');
+  $('#routeSummary').textContent = pts.length < 2 ? (S.routeTab === 'plan' ? '先规划一条路线' : '添加至少 2 个路径点') : ('全程 ' + fmtDist(d) + '，约 ' + fmtDur(sec) + '（' + spd + ' km/h' + (S.routeLoop === 'pingpong' ? '，往返' : S.routeLoop === 'loop' ? '，循环' : '') + '）');
   $('#stepEstimate').textContent = stride ? ('按步幅 ' + stride + ' m，全程约 ' + Math.round(d / stride) + ' 步' + (S.routeMode === 'running' ? '（跑步）' : '')) : '骑行 / 驾车不产生步数';
 }
 function fmtDur(sec) { if (!isFinite(sec)) return '--'; if (sec < 60) return Math.round(sec) + ' 秒'; if (sec < 3600) return Math.round(sec / 60) + ' 分钟'; return (sec / 3600).toFixed(1) + ' 小时'; }
 function startRouteSim() {
-  if (S.routePts.length < 2) { toast(S.routeTab === 'plan' ? '请先规划路线' : '至少需要 2 个路径点'); return; }
+  const pts = activeRoutePts();
+  if (pts.length < 2) { toast(S.routeTab === 'plan' ? '请先规划路线' : '至少需要 2 个路径点'); return; }
   const spd = currentRouteSpeed() / 3.6;
+  saveRoutePrefs();
   saveConfig({ step_fake: $('#stepFake').checked, stride: parseFloat($('#stride').value) || 0.7 });
-  N.startRoute(JSON.stringify({ points: S.routePts, speed: spd, loop: S.routeLoop, mode: S.routeMode,
+  N.startRoute(JSON.stringify({ points: pts, speed: spd, loop: S.routeLoop, mode: S.routeMode,
     var: (parseFloat($('#routeVar').value) || 0) / 100, pause: $('#routePause').checked, stride: currentStride() }));
   S.running = true; S.routeRunning = true;
   closePage(); collapseSheet(false); updatePill(); updateSheet();
@@ -808,30 +1041,65 @@ function renderSavedRoutes() {
   const box = $('#routeSaved'); box.innerHTML = '';
   if (!S.routes.length) { box.appendChild(el('div', 'empty-state', '暂无保存的路线')); return; }
   S.routes.forEach((r, i) => {
-    const it = el('div', 'item');
+    const it = el('div', 'item' + (S.routeName && S.routeName === r.name ? ' route-active' : ''));
     const tag = (MODES[r.mode] || MODES.walking).name + ' · ';
     it.innerHTML = '<span class="ii">' + (r.planned ? '⇢' : '⤳') + '</span><span class="it"><div class="in">' + esc(r.name) + '</div><div class="ia">' + tag + r.points.length + ' 个点 · ' + r.speed + ' km/h' + (r.loop && r.loop !== 'none' && r.loop !== false ? ' · ' + (r.loop === 'pingpong' ? '往返' : '循环') : '') + '</div></span><button class="more">⋯</button>';
     it.querySelector('.it').onclick = () => {
-      S.routePts = r.points.slice(); S.routeLoop = typeof r.loop === 'boolean' ? (r.loop ? 'loop' : 'none') : (r.loop || 'none');
-      S.plan.routes = []; S.plan.sel = 0; S.plan.vias = (r.vias || []).slice(); renderRouteAlts();
-      if (r.planned) { S.plan.start = r.start || null; S.plan.end = r.end || null; S.plan.planned = { distance: routeDistance(), duration: 0, mode: r.mode }; S.routeTab = 'plan'; }
-      else { S.plan.planned = null; S.routeTab = 'manual'; }
-      setRouteTab(S.routeTab); applyMode(r.mode || 'walking', true); setRouteSpeed(r.speed);
+      S.routeName = r.name || '';
+      S.routeLoop = typeof r.loop === 'boolean' ? (r.loop ? 'loop' : 'none') : (r.loop || 'none');
+      if (r.planned) {
+        S.plan.pts = r.points.slice();
+        S.plan.routes = []; S.plan.sel = 0; S.plan.vias = (r.vias || []).slice(); renderRouteAlts();
+        S.plan.start = r.start || null; S.plan.end = r.end || null;
+        S.plan.planned = { distance: ptsDistance(S.plan.pts), duration: 0, mode: r.mode || 'walking' };
+        S.routeTab = 'plan';
+      } else {
+        S.manualPts = r.points.slice();
+        manualUndoStack = [];
+        S.routeTab = 'manual';
+      }
+      setRouteTab(S.routeTab, false);
+      applyMode(r.mode || 'walking', true, false);
+      setRouteSpeed(r.speed, true, false);
       $$('#loopSeg button').forEach(b => b.classList.toggle('on', b.dataset.loop === S.routeLoop));
-      drawRoute(); renderEndpoints(); renderRoutePoints(); updateRouteSummary(); fitRoute(); toast('已载入路线');
-      if (r.planned) $('#planSummary').textContent = '已载入保存的' + MODES[r.mode || 'walking'].name + '路线 · ' + fmtDist(routeDistance());
+      saveRoutePrefs();
+      drawRoute(); renderEndpoints(); renderRoutePoints(); renderSavedRoutes(); updateRouteSummary(); fitRoute();
+      toast('已载入路线：' + r.name);
+      if (r.planned) $('#planSummary').textContent = '已载入保存的' + MODES[r.mode || 'walking'].name + '路线 · ' + fmtDist(ptsDistance(S.plan.pts));
     };
-    it.querySelector('.more').onclick = () => sheetMenu(r.name, [{ t: '删除', danger: true, fn: () => { S.routes.splice(i, 1); setJSON('routes', S.routes); renderSavedRoutes(); } }]);
+    it.querySelector('.more').onclick = () => sheetMenu(r.name, [{ t: '删除', danger: true, fn: () => {
+      if (S.routeName === r.name) { S.routeName = ''; saveRoutePrefs(); }
+      S.routes.splice(i, 1); setJSON('routes', S.routes); renderSavedRoutes();
+    } }]);
     box.appendChild(it);
   });
 }
 function saveRoute() {
-  if (S.routePts.length < 2) { toast('至少需要 2 个路径点'); return; }
-  const def = S.plan.planned && S.plan.end ? ((S.plan.start ? S.plan.start.name : (S.name || '当前位置')) + ' → ' + S.plan.end.name) : '路线 ' + (S.routes.length + 1);
+  const pts = activeRoutePts();
+  if (pts.length < 2) { toast('至少需要 2 个路径点'); return; }
+  const isPlanned = S.routeTab === 'plan' && !!S.plan.planned;
+  const def = S.routeName || (isPlanned && S.plan.end ? ((S.plan.start ? S.plan.start.name : (S.name || '当前位置')) + ' → ' + S.plan.end.name) : '路线 ' + (S.routes.length + 1));
   modalInput('保存路线', def, (name) => {
-    S.routes.unshift({ name: name || '未命名路线', points: S.routePts.slice(), speed: currentRouteSpeed(), loop: S.routeLoop,
-      mode: S.routeMode, planned: !!S.plan.planned, start: S.plan.start, end: S.plan.end, vias: (S.plan.vias || []).slice() });
-    setJSON('routes', S.routes); renderSavedRoutes(); toast('已保存');
+    const finalName = (name || '').trim() || '未命名路线';
+    const item = {
+      name: finalName,
+      points: pts.slice(),
+      speed: currentRouteSpeed(),
+      loop: S.routeLoop,
+      mode: S.routeMode,
+      planned: isPlanned,
+      start: isPlanned ? S.plan.start : null,
+      end: isPlanned ? S.plan.end : null,
+      vias: isPlanned ? (S.plan.vias || []).slice() : [],
+    };
+    const idx = S.routes.findIndex(x => x.name === finalName);
+    if (idx >= 0) S.routes.splice(idx, 1);
+    S.routes.unshift(item);
+    S.routeName = finalName;
+    setJSON('routes', S.routes);
+    saveRoutePrefs();
+    renderSavedRoutes();
+    toast(idx >= 0 ? '已更新路线' : '已保存');
   });
 }
 
@@ -1055,19 +1323,28 @@ function bind() {
   $('#favImport').onclick = favImport; $('#favExport').onclick = favExport;
   $('#histClear').onclick = () => confirmModal('清空历史', '确定清空所有历史记录？', () => { S.hist = []; setJSON('history', []); renderHist(); }, '清空', true);
   // route page
-  $('#routeEdit').onclick = () => { if (routeAddMode) exitRouteAddMode(); else enterRouteAddMode(); };
-  $('#routeAddCur').onclick = () => { if (S.target) { addRoutePoint(S.target.lat, S.target.lng); renderRoutePoints(); updateRouteSummary(); } else toast('请先选择目标'); };
-  $('#routeClear').onclick = () => { S.routePts = []; drawRoute(); renderRoutePoints(); updateRouteSummary(); };
+  $('#routeEdit').onclick = () => enterRouteEditor('tap');
+  $('#routeDraw').onclick = () => enterRouteEditor('draw');
+  $('#routeAddCur').onclick = () => { if (S.target) { S.manualPts.push({ lat: S.target.lat, lng: S.target.lng }); manualUndoStack.push(1); drawRoute(); renderRoutePoints(); updateRouteSummary(); saveRoutePrefs(); toast('已添加第 ' + S.manualPts.length + ' 个点'); } else toast('请先选择目标'); };
+  $('#routeClear').onclick = () => { S.manualPts = []; manualUndoStack = []; drawRoute(); renderRoutePoints(); updateRouteSummary(); saveRoutePrefs(); };
+  // map route editor
+  $$('#reModeSeg button').forEach(b => b.onclick = () => { setRouteEditorMode(b.dataset.ed); vib(8); });
+  $('#reUndo').onclick = undoManualPoints;
+  $('#reCloseLoop').onclick = closeManualLoop;
+  $('#reClear').onclick = () => { S.manualPts = []; manualUndoStack = []; drawRoute(); updateRouteEditorUi(); saveRoutePrefs(); toast('已清空路径点'); };
+  $('#reDone').onclick = () => exitRouteEditor(true);
+  initRouteDrawCanvas();
   $('#routeGo').onclick = startRouteSim;
   $('#routeStop').onclick = () => { N.stopRoute(); S.routeRunning = false; toast('已停止路线'); setTimeout(refreshStatus, 300); };
   $('#routeSave').onclick = saveRoute;
-  $('#routeSpeed').oninput = () => { const v = parseFloat($('#routeSpeed').value); if ($('#routeSpeedInput')) $('#routeSpeedInput').value = v; updateRouteSummary(); };
+  $('#routeSpeed').oninput = () => { const v = parseFloat($('#routeSpeed').value); S.routeSpeed = v; if ($('#routeSpeedInput')) $('#routeSpeedInput').value = v; updateRouteSummary(); saveRoutePrefs(); };
   $('#routeSpeedInput').oninput = () => { const v = parseFloat($('#routeSpeedInput').value); if (isFinite(v) && v >= 0.5) setRouteSpeed(v, false); };
   $('#routeSpeedInput').onchange = () => setRouteSpeed(parseFloat($('#routeSpeedInput').value));
-  $('#routeVar').oninput = updateRouteSummary;
+  $('#routeVar').oninput = () => { S.routeVar = parseFloat($('#routeVar').value) || 0; updateRouteSummary(); saveRoutePrefs(); };
+  $('#routePause').onchange = (e) => { S.routePause = e.target.checked; saveRoutePrefs(); };
   $$('#routeTabs button').forEach(b => b.onclick = () => { setRouteTab(b.dataset.tab); renderEndpoints(); renderRoutePoints(); });
   $$('#modeChips .chip').forEach(b => b.onclick = () => { applyMode(b.dataset.mode, false); vib(8); });
-  $$('#loopSeg button').forEach(b => b.onclick = () => { $$('#loopSeg button').forEach(x => x.classList.remove('on')); b.classList.add('on'); S.routeLoop = b.dataset.loop; updateRouteSummary(); });
+  $$('#loopSeg button').forEach(b => b.onclick = () => { $$('#loopSeg button').forEach(x => x.classList.remove('on')); b.classList.add('on'); S.routeLoop = b.dataset.loop; updateRouteSummary(); saveRoutePrefs(); });
   $('#epStartBtn').onclick = () => endpointMenu('start');
   $('#epEndBtn').onclick = () => endpointMenu('end');
   $('#viaAddBtn').onclick = () => { if ((S.plan.vias || []).length >= 8) { toast('最多 8 个途经点'); return; } endpointMenu('via'); };
@@ -1118,9 +1395,11 @@ async function boot() {
   S.searchSrc = await getApp('search_src', 'auto');
   const theme = await getApp('theme', 'auto'); applyTheme(theme);
   await loadLists();
+  await loadRoutePrefs();
   initMap();
   bind();
   initSheetDrag();
+  if (activeRoutePts().length > 1) drawRoute();
   // restore last target
   try {
     const st = JSON.parse(await N.getState());
