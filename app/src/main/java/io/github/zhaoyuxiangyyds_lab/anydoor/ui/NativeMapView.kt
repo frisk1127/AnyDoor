@@ -66,7 +66,7 @@ private fun amapTileSource(name: String, baseUrl: String): OnlineTileSourceBase 
             val z = MapTileIndex.getZoom(pMapTileIndex)
             val x = MapTileIndex.getX(pMapTileIndex)
             val y = MapTileIndex.getY(pMapTileIndex)
-            return "${baseUrl}x=$x&y=$y&z=$z"
+            return "${getBaseUrl()}x=$x&y=$y&z=$z"
         }
     }
 }
