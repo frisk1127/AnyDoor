@@ -97,15 +97,15 @@ const S = {
 let map, pinMarker, curMarker, realMarker, routeLine, routeMarkers = [];
 const LAYERS = {};
 function initMap() {
-  map = L.map('map', { zoomControl: false, attributionControl: true, tap: true, doubleClickZoom: false, maxZoom: 19 }).setView([39.9087, 116.3975], 12);
+  map = L.map('map', { zoomControl: false, attributionControl: true, tap: true, doubleClickZoom: false, maxZoom: 21, zoomSnap: 0.25, zoomDelta: 0.5 }).setView([39.9087, 116.3975], 12);
   // AutoNavi tiles are GCJ-02; convert the WGS-84 request point through a transform-aware tile layer.
-  const gcjLayer = (url, opts) => L.tileLayer(url, Object.assign({ maxZoom: 19, subdomains: '1234' }, opts));
+  const gcjLayer = (url, opts) => L.tileLayer(url, Object.assign({ maxNativeZoom: 18, maxZoom: 21, subdomains: '1234' }, opts));
   LAYERS.amap = gcjLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', { attribution: '高德地图' });
   LAYERS.amapSat = L.layerGroup([
     gcjLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}', { attribution: '高德卫星' }),
     gcjLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}', {}),
   ]);
-  LAYERS.osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: 'OpenStreetMap' });
+  LAYERS.osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxNativeZoom: 19, maxZoom: 21, attribution: 'OpenStreetMap' });
   patchGCJ();
   setLayer(S.layer, true);
   map.on('click', (e) => {
@@ -808,7 +808,7 @@ function setRouteEditorMode(mode) {
   if (draw) resizeDrawCanvas();
   else clearDrawCanvas();
   setMapInteractive(!draw);
-  $('#reTip').textContent = draw ? '手指在地图上画线，松手自动解析成路径点' : '点击地图连续加点，拖动圆点可微调位置';
+  $('#reTip').textContent = draw ? '单指画线自动解析，双指可缩放/拖动地图' : '点击地图连续加点，拖动圆点可微调位置';
   drawEndpoints();
   drawRoute();
   updateRouteEditorUi();
@@ -846,7 +846,7 @@ function closeManualLoop() {
   toast('已首尾闭合');
   vib(10);
 }
-/* ---- freehand draw canvas + Douglas-Peucker simplification ---- */
+/* ---- freehand draw canvas + smoothing + Douglas-Peucker + two-finger zoom/pan ---- */
 let drawStroke = [], drawingActive = false, drawPointerId = null;
 function resizeDrawCanvas() {
   const c = $('#routeDrawCanvas'); if (!c) return;
@@ -861,6 +861,18 @@ function clearDrawCanvas() {
   const c = $('#routeDrawCanvas'); if (!c) return;
   const ctx = c.getContext('2d');
   ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, c.width, c.height); ctx.restore();
+}
+function smoothScreenPts(pts) {
+  if (pts.length < 3) return pts.slice();
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    out.push({
+      x: pts[i - 1].x * 0.25 + pts[i].x * 0.5 + pts[i + 1].x * 0.25,
+      y: pts[i - 1].y * 0.25 + pts[i].y * 0.5 + pts[i + 1].y * 0.25,
+    });
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
 }
 function simplifyScreenPts(pts, eps) {
   if (pts.length <= 2) return pts.slice();
@@ -885,9 +897,25 @@ function simplifyScreenPts(pts, eps) {
 }
 function initRouteDrawCanvas() {
   const c = $('#routeDrawCanvas'); if (!c) return;
+  const activePointers = new Map();
+  let pinchState = null, gestureWasPinch = false;
   const ptOf = (e) => {
     const r = c.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const twoPts = () => {
+    const arr = [...activePointers.values()];
+    return [arr[0], arr[1]];
+  };
+  const startPinch = () => {
+    const [p1, p2] = twoPts();
+    const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+    const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+    pinchState = {
+      dist,
+      startZoom: map.getZoom(),
+      anchorLatLng: map.containerPointToLatLng([mid.x, mid.y]),
+    };
   };
   const renderStroke = () => {
     clearDrawCanvas();
@@ -902,19 +930,28 @@ function initRouteDrawCanvas() {
     for (let i = 1; i < drawStroke.length; i++) ctx.lineTo(drawStroke[i].x, drawStroke[i].y);
     ctx.stroke();
   };
+  const cancelStroke = () => {
+    drawingActive = false; drawPointerId = null; drawStroke = []; clearDrawCanvas();
+  };
   const finishStroke = () => {
     if (!drawingActive) return;
     drawingActive = false; drawPointerId = null;
     clearDrawCanvas();
     if (!drawStroke.length) return;
-    const simplified = drawStroke.length === 1 ? drawStroke : simplifyScreenPts(drawStroke, 10);
-    let added = 0;
-    simplified.forEach(sp => {
+    const simplified = drawStroke.length === 1 ? drawStroke : simplifyScreenPts(smoothScreenPts(drawStroke), 3);
+    let added = 0, lastKeptSp = null;
+    simplified.forEach((sp, idx) => {
+      const isEdge = idx === 0 || idx === simplified.length - 1;
+      if (!isEdge && lastKeptSp && Math.hypot(sp.x - lastKeptSp.x, sp.y - lastKeptSp.y) < 8) return;
       const ll = map.containerPointToLatLng([sp.x, sp.y]);
       const w = fromMap(ll.lat, ll.lng);
       const pt = { lat: w[0], lng: w[1] };
       const prev = S.manualPts[S.manualPts.length - 1];
-      if (!prev || haversine(prev, pt) >= 2) { S.manualPts.push(pt); added++; }
+      if (!prev || haversine(prev, pt) >= 1.5) {
+        S.manualPts.push(pt);
+        lastKeptSp = sp;
+        added++;
+      }
     });
     drawStroke = [];
     if (added > 0) {
@@ -927,21 +964,55 @@ function initRouteDrawCanvas() {
     }
   };
   c.addEventListener('pointerdown', (e) => {
-    if (routeEditorMode !== 'draw' || drawingActive) return;
+    if (routeEditorMode !== 'draw') return;
     e.preventDefault();
-    drawingActive = true; drawPointerId = e.pointerId;
     c.setPointerCapture && c.setPointerCapture(e.pointerId);
-    drawStroke = [ptOf(e)];
-    renderStroke();
+    const p = ptOf(e);
+    activePointers.set(e.pointerId, p);
+    if (activePointers.size >= 2) {
+      cancelStroke();
+      gestureWasPinch = true;
+      startPinch();
+      return;
+    }
+    if (!gestureWasPinch) {
+      drawingActive = true; drawPointerId = e.pointerId;
+      drawStroke = [p];
+      renderStroke();
+    }
   });
   c.addEventListener('pointermove', (e) => {
-    if (!drawingActive || e.pointerId !== drawPointerId) return;
+    if (routeEditorMode !== 'draw' || !activePointers.has(e.pointerId)) return;
     e.preventDefault();
-    const p = ptOf(e), last = drawStroke[drawStroke.length - 1];
-    if (Math.hypot(p.x - last.x, p.y - last.y) >= 4) { drawStroke.push(p); renderStroke(); }
+    const p = ptOf(e);
+    activePointers.set(e.pointerId, p);
+    if (activePointers.size >= 2 && pinchState) {
+      const [p1, p2] = twoPts();
+      const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+      const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const newZoom = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), pinchState.startZoom + Math.log2(dist / pinchState.dist)));
+      const anchorPx = map.project(pinchState.anchorLatLng, newZoom);
+      const size = map.getSize();
+      const centerPx = anchorPx.subtract([mid.x - size.x / 2, mid.y - size.y / 2]);
+      map.setView(map.unproject(centerPx, newZoom), newZoom, { animate: false });
+      return;
+    }
+    if (drawingActive && e.pointerId === drawPointerId) {
+      const last = drawStroke[drawStroke.length - 1];
+      if (Math.hypot(p.x - last.x, p.y - last.y) >= 3) { drawStroke.push(p); renderStroke(); }
+    }
   });
-  c.addEventListener('pointerup', (e) => { if (e.pointerId === drawPointerId) finishStroke(); });
-  c.addEventListener('pointercancel', (e) => { if (e.pointerId === drawPointerId) { drawingActive = false; drawPointerId = null; drawStroke = []; clearDrawCanvas(); } });
+  const onPointerEnd = (e, cancelled) => {
+    activePointers.delete(e.pointerId);
+    if (drawingActive && e.pointerId === drawPointerId) {
+      if (cancelled || gestureWasPinch) cancelStroke();
+      else finishStroke();
+    }
+    if (activePointers.size < 2) pinchState = null;
+    if (activePointers.size === 0) gestureWasPinch = false;
+  };
+  c.addEventListener('pointerup', (e) => onPointerEnd(e, false));
+  c.addEventListener('pointercancel', (e) => onPointerEnd(e, true));
   window.addEventListener('resize', () => { if (routeEditorMode === 'draw') resizeDrawCanvas(); });
 }
 let altLines = [];   // grey polylines of the alternatives that are not selected (tap to select)
