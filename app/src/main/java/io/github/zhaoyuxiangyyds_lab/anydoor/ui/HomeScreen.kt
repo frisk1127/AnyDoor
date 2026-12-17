@@ -2,7 +2,20 @@ package io.github.zhaoyuxiangyyds_lab.anydoor.ui
 
 import io.github.zhaoyuxiangyyds_lab.anydoor.AnyDoorController
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -390,10 +403,15 @@ fun HomeScreen(controller: AnyDoorController) {
                     .navigationBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                if (controller.mapEditorMode != MapEditorMode.NONE) {
-                    MapRouteEditorBar(controller)
-                } else {
-                    HomeBottomCard(controller)
+                AnimatedContent(
+                    targetState = controller.mapEditorMode != MapEditorMode.NONE,
+                    transitionSpec = {
+                        (slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(180))) togetherWith
+                            (slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { it / 2 } + fadeOut(tween(150)))
+                    },
+                    label = "bottom-bar-switch",
+                ) { editing ->
+                    if (editing) MapRouteEditorBar(controller) else HomeBottomCard(controller)
                 }
             }
         }
@@ -460,7 +478,12 @@ private fun HomeBottomCard(controller: AnyDoorController) {
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier
+                .padding(14.dp)
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             // Clean mode switch: Point vs Route
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
@@ -478,7 +501,17 @@ private fun HomeBottomCard(controller: AnyDoorController) {
                 }
             }
 
-            if (controller.homeTab == HomeTab.POINT) {
+            AnimatedContent(
+                targetState = controller.homeTab,
+                transitionSpec = {
+                    val dir = if (targetState == HomeTab.ROUTE) 1 else -1
+                    (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { dir * it / 6 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -dir * it / 6 } + fadeOut(tween(140)))
+                },
+                label = "home-tab-content",
+            ) { tab ->
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (tab == HomeTab.POINT) {
                 // Point mode content
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -678,6 +711,8 @@ private fun HomeBottomCard(controller: AnyDoorController) {
                         Spacer(Modifier.width(6.dp))
                         Text(if (pts.size >= 2) "开始路线模拟" else "开始绘制路线", fontWeight = FontWeight.Bold)
                     }
+                }
+            }
                 }
             }
         }

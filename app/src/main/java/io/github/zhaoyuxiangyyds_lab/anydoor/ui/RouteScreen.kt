@@ -2,7 +2,18 @@ package io.github.zhaoyuxiangyyds_lab.anydoor.ui
 
 import io.github.zhaoyuxiangyyds_lab.anydoor.AnyDoorController
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -214,8 +225,18 @@ fun RouteScreen(controller: AnyDoorController) {
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
                 ) {
-                    if (controller.routeTab == RouteTab.MANUAL) {
+                    AnimatedContent(
+                        targetState = controller.routeTab,
+                        transitionSpec = {
+                            val dir = if (targetState == RouteTab.PLAN) 1 else -1
+                            (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { dir * it / 6 } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -dir * it / 6 } + fadeOut(tween(140)))
+                        },
+                        label = "route-tab-content",
+                    ) { rTab ->
+                    if (rTab == RouteTab.MANUAL) {
                         val pts = controller.manualPts
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(
@@ -343,6 +364,7 @@ fun RouteScreen(controller: AnyDoorController) {
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

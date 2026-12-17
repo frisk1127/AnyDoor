@@ -8,7 +8,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -144,27 +153,48 @@ private fun AnyDoorRoot(controller: AnyDoorController) {
         }
     }
 
-    when (controller.page) {
-        AppPage.HOME -> HomeScreen(controller)
-        AppPage.ROUTE -> RouteScreen(controller)
-        AppPage.FAVORITES -> PlacesListScreen(
-            title = "收藏夹",
-            items = controller.favorites,
-            emptyText = "还没有收藏，在首页点书签图标即可收藏",
-            controller = controller,
-            onAddCurrent = { controller.toggleFavorite() },
-            onRemove = { controller.removeFavorite(it) },
-        )
-        AppPage.HISTORY -> PlacesListScreen(
-            title = "历史记录",
-            items = controller.history,
-            emptyText = "暂无历史记录",
-            controller = controller,
-            onClearAll = { controller.clearHistory() },
-        )
-        AppPage.PRIVACY -> PrivacyScreen(controller)
-        AppPage.SETTINGS -> SettingsScreen(controller)
-        AppPage.ENV -> EnvScreen(controller)
-        AppPage.ABOUT -> AboutScreen(controller)
+    // Keep HomeScreen & NativeMapView permanently mounted so switching pages never reloads the map.
+    Box(modifier = Modifier.fillMaxSize()) {
+        HomeScreen(controller)
+
+        AnimatedContent(
+            targetState = controller.page,
+            transitionSpec = {
+                val enter = slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 4 } +
+                    fadeIn(tween(200))
+                val exit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 4 } +
+                    fadeOut(tween(180))
+                if (targetState == AppPage.HOME) {
+                    fadeIn(tween(160)) togetherWith exit
+                } else {
+                    enter togetherWith fadeOut(tween(160))
+                }
+            },
+            label = "page-transition",
+        ) { targetPage ->
+            when (targetPage) {
+                AppPage.HOME -> Unit
+                AppPage.ROUTE -> RouteScreen(controller)
+                AppPage.FAVORITES -> PlacesListScreen(
+                    title = "收藏夹",
+                    items = controller.favorites,
+                    emptyText = "还没有收藏，在首页点书签图标即可收藏",
+                    controller = controller,
+                    onAddCurrent = { controller.toggleFavorite() },
+                    onRemove = { controller.removeFavorite(it) },
+                )
+                AppPage.HISTORY -> PlacesListScreen(
+                    title = "历史记录",
+                    items = controller.history,
+                    emptyText = "暂无历史记录",
+                    controller = controller,
+                    onClearAll = { controller.clearHistory() },
+                )
+                AppPage.PRIVACY -> PrivacyScreen(controller)
+                AppPage.SETTINGS -> SettingsScreen(controller)
+                AppPage.ENV -> EnvScreen(controller)
+                AppPage.ABOUT -> AboutScreen(controller)
+            }
+        }
     }
 }

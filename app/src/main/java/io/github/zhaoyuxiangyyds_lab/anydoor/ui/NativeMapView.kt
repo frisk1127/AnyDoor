@@ -229,9 +229,7 @@ fun NativeMapView(
     val layer = controller.mapLayer
 
     LaunchedEffect(routePts, targetPt, curLat, curLng, isRunning, realPt, editorMode, homeTab, layer) {
-        val keepSat = mapView.overlays.contains(satLabelOverlay)
-        mapView.overlays.clear()
-        if (keepSat) mapView.overlays.add(satLabelOverlay)
+        mapView.overlays.removeAll { it !== satLabelOverlay }
 
         // Tap listener
         mapView.overlays.add(
