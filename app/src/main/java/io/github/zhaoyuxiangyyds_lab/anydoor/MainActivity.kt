@@ -38,7 +38,7 @@ import io.github.zhaoyuxiangyyds_lab.anydoor.ui.RouteScreen
 import io.github.zhaoyuxiangyyds_lab.anydoor.ui.SettingsScreen
 
 class MainActivity : ComponentActivity() {
-    private var controller: AnyDoorController? = null
+    private var controller by mutableStateOf<AnyDoorController?>(null)
     private var initReady by mutableStateOf(false)
     private var initError by mutableStateOf<String?>(null)
 
@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity() {
                     initReady = true
                     requestRuntimePerms()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) initError = e.message ?: e.toString()
                 }
