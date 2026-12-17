@@ -192,14 +192,15 @@ function displayCoords() {
   return fmt(a) + ', ' + fmt(b);
 }
 function updateSheet() {
+  const hasRoute = activeRoutePts().length >= 2;
   $('#tName').textContent = S.name || '未选择位置';
-  $('#tAddr').textContent = S.addr || (S.target ? '点击"开始模拟"应用此位置' : '点击地图或搜索地点');
+  $('#tAddr').textContent = S.addr || (hasRoute ? '已就绪路线（' + activeRoutePts().length + ' 个点 · ' + S.routeSpeed + ' km/h），点击直接开始' : (S.target ? '点击"开始模拟"应用此位置' : '点击地图或搜索地点'));
   $('#coordText').textContent = displayCoords();
   const fav = S.target && S.favs.some(f => near(f, S.target));
   $('#btnFav').classList.toggle('on', !!fav);
   const go = $('#btnGo');
   go.classList.toggle('stop', S.running);
-  $('#goText').textContent = S.running ? '停止模拟' : '开始模拟';
+  $('#goText').textContent = S.running ? (S.routeRunning ? '停止路线模拟' : '停止模拟') : (hasRoute ? '开始路线模拟' : '开始模拟');
 }
 const near = (a, b) => Math.abs(a.lat - b.lat) < 1e-6 && Math.abs(a.lng - b.lng) < 1e-6;
 
@@ -344,8 +345,13 @@ function toggleFav() {
 
 /* ==== spoof toggle ==== */
 async function toggleSpoof() {
+  if (!S.running && activeRoutePts().length >= 2) {
+    startRouteSim();
+    return;
+  }
   if (!S.running && !S.target) { toast('请先选择一个位置'); return; }
   S.running = !S.running;
+  if (!S.running && S.routeRunning) { N.stopRoute(); S.routeRunning = false; }
   N.setStarted(S.running);
   updateSheet(); updatePill();
   vib(S.running ? 18 : 10);
@@ -438,6 +444,7 @@ function closePage() {
   const top = open[open.length - 1];
   top.classList.remove('open');
   S.page = null;
+  if (top.id === 'page-route') updateSheet();
   return true;
 }
 window.handleBack = () => {
@@ -1086,14 +1093,22 @@ function fmtDur(sec) { if (!isFinite(sec)) return '--'; if (sec < 60) return Mat
 function startRouteSim() {
   const pts = activeRoutePts();
   if (pts.length < 2) { toast(S.routeTab === 'plan' ? '请先规划路线' : '至少需要 2 个路径点'); return; }
-  const spd = currentRouteSpeed() / 3.6;
+  const spdKmH = S.page === 'route' ? currentRouteSpeed() : (S.routeSpeed || (MODES[S.routeMode] || MODES.walking).def);
+  const spd = spdKmH / 3.6;
+  const routeVar = S.page === 'route' ? (parseFloat($('#routeVar').value) || 0) : S.routeVar;
+  const routePause = S.page === 'route' ? $('#routePause').checked : !!S.routePause;
+  const stepFake = S.page === 'route' ? $('#stepFake').checked : !!cfg.step_fake;
+  const strideVal = S.page === 'route' ? (parseFloat($('#stride').value) || 0.7) : (parseFloat(cfg.stride) || 0.7);
+  const M = MODES[S.routeMode] || MODES.walking;
+  const stride = M.stride ? (strideVal > 0 ? strideVal : M.stride) : 0;
+  S.routeSpeed = spdKmH; S.routeVar = routeVar; S.routePause = routePause;
   saveRoutePrefs();
-  saveConfig({ step_fake: $('#stepFake').checked, stride: parseFloat($('#stride').value) || 0.7 });
+  if (S.page === 'route') saveConfig({ step_fake: stepFake, stride: strideVal });
   N.startRoute(JSON.stringify({ points: pts, speed: spd, loop: S.routeLoop, mode: S.routeMode,
-    var: (parseFloat($('#routeVar').value) || 0) / 100, pause: $('#routePause').checked, stride: currentStride() }));
+    var: routeVar / 100, pause: routePause, stride }));
   S.running = true; S.routeRunning = true;
   closePage(); collapseSheet(false); updatePill(); updateSheet();
-  toast('路线模拟开始 · ' + MODES[S.routeMode].name); vib(18);
+  toast('路线模拟开始 · ' + M.name + ' ' + spdKmH + ' km/h'); vib(18);
   setTimeout(refreshStatus, 400);
 }
 function updateStepStatus(svc) {
@@ -1476,6 +1491,7 @@ async function boot() {
     const st = JSON.parse(await N.getState());
     S.version = st.version || '1.0'; $('#verText').textContent = S.version;
     const c = st.config || {};
+    cfg = c;
     if (c.lat && c.lng) { S.target = { lat: +c.lat, lng: +c.lng }; redrawMarkers(); map.setView(toMap(S.target.lat, S.target.lng), 15); }
     if (S.hist[0]) S.name = S.hist[0].name;
   } catch (e) {}
