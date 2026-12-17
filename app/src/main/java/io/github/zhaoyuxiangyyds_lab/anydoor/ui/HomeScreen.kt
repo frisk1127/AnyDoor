@@ -126,7 +126,7 @@ fun HomeScreen(controller: AnyDoorController) {
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = controller.mapEditorMode == MapEditorMode.NONE,
+        gesturesEnabled = drawerState.isOpen,
         drawerContent = {
             ModalDrawerSheet(modifier = Modifier.width(280.dp)) {
                 Column(modifier = Modifier.padding(20.dp)) {
